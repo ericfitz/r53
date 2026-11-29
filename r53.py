@@ -73,12 +73,13 @@ from botocore.exceptions import (
 @dataclass
 class Clients:
     """Bundle of boto3 clients used by this script."""
+
     route53: Any
     ec2: Any
 
 
 # Public IP lookup (used by --myip / dynamic DNS)
-CHECKIP_URL = "https://checkip.amazonaws.com"
+CHECKIP_URL = "https://checkip.global.api.aws"
 CHECKIP_TIMEOUT_SECONDS = 5
 CHECKIP_MAX_BODY_BYTES = 64
 
@@ -150,9 +151,7 @@ def get_ip_from_eip(eip_allocation_id: str, ec2: Any) -> str:
     # Check if any addresses were returned
     addresses = response.get("Addresses", [])
     if not addresses:
-        raise ValueError(
-            f"No Elastic IP found for allocation ID: {eip_allocation_id}"
-        )
+        raise ValueError(f"No Elastic IP found for allocation ID: {eip_allocation_id}")
 
     # Get the first address
     ip_address = addresses[0].get("PublicIp")
@@ -187,33 +186,25 @@ def get_my_ip() -> str:
             a body that is not a valid IP address after normalization.
     """
     try:
-        with request.urlopen(
-            CHECKIP_URL, timeout=CHECKIP_TIMEOUT_SECONDS
-        ) as f:
+        with request.urlopen(CHECKIP_URL, timeout=CHECKIP_TIMEOUT_SECONDS) as f:
             raw = f.read(CHECKIP_MAX_BODY_BYTES + 1)
     except (error.URLError, error.HTTPError, TimeoutError, OSError) as e:
         raise RuntimeError(f"Error retrieving public IP address: {e}") from e
 
     if len(raw) > CHECKIP_MAX_BODY_BYTES:
-        raise RuntimeError(
-            "Public IP lookup returned an unexpectedly large response"
-        )
+        raise RuntimeError("Public IP lookup returned an unexpectedly large response")
 
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as e:
-        raise RuntimeError(
-            f"Public IP lookup returned non-UTF-8 data: {e}"
-        ) from e
+        raise RuntimeError(f"Public IP lookup returned non-UTF-8 data: {e}") from e
 
     # Normalize first (strip surrounding whitespace/newlines), then validate.
     value = text.strip()
 
     if is_valid_ipv4_address(value) or is_valid_ipv6_address(value):
         return value
-    raise RuntimeError(
-        f"Public IP lookup returned a non-IP value: {value!r}"
-    )
+    raise RuntimeError(f"Public IP lookup returned a non-IP value: {value!r}")
 
 
 # https://stackoverflow.com/questions/319279/how-to-validate-ip-address-in-python
@@ -301,9 +292,7 @@ def is_valid_dns_name(dns_name: str) -> bool:
     return validated_dns_name is not None
 
 
-def find_hosted_zones_by_name(
-    domain_name: str, route53: Any
-) -> list[dict[str, str]]:
+def find_hosted_zones_by_name(domain_name: str, route53: Any) -> list[dict[str, str]]:
     """
     Find all hosted zones whose name matches domain_name.
 
@@ -357,8 +346,7 @@ def select_hosted_zone_id(
         return matches[0]["id"]
 
     print(
-        f"Multiple hosted zones named '{matches[0]['name']}' found. "
-        "Select one:",
+        f"Multiple hosted zones named '{matches[0]['name']}' found. Select one:",
         file=sys.stderr,
     )
     for i, match in enumerate(matches, start=1):
@@ -478,7 +466,9 @@ def get_current_record(zone_id: str, record_name: str, route53: Any) -> dict:
                     if "ResourceRecords" in rrset:
                         result["TTL"] = rrset["TTL"]
                         # Collect all values into a list
-                        result["Values"] = [rr["Value"] for rr in rrset["ResourceRecords"]]
+                        result["Values"] = [
+                            rr["Value"] for rr in rrset["ResourceRecords"]
+                        ]
 
                     # Handle alias records
                     elif "AliasTarget" in rrset:
@@ -536,7 +526,7 @@ def list_rr(zone_id: str, record_name: str, route53: Any) -> None:
                             rrset["Type"],
                             alias["DNSName"].rstrip("."),
                             alias["HostedZoneId"],
-                            alias.get("EvaluateTargetHealth", "N/A")
+                            alias.get("EvaluateTargetHealth", "N/A"),
                         )
                     )
 
@@ -546,7 +536,7 @@ def list_rr(zone_id: str, record_name: str, route53: Any) -> None:
                         "Unknown record format for %s (Type: %s). Record details: %s",
                         rrset_name,
                         rrset.get("Type", "UNKNOWN"),
-                        rrset
+                        rrset,
                     )
     except ClientError as e:
         raise RuntimeError(
@@ -625,6 +615,7 @@ def change_rr(
 # Begin main script
 ####################################################################################################
 
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="r53", description="Manage resource records in AWS Route 53"
@@ -650,13 +641,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--type",
         action="store",
         help="Specifies the DNS resource record type",
-        choices=["A", "AAAA", "CAA", "CNAME", "MX", "NAPTR", "NS", "PTR", "SOA", "SPF", "SRV", "TXT"],
+        choices=[
+            "A",
+            "AAAA",
+            "CAA",
+            "CNAME",
+            "MX",
+            "NAPTR",
+            "NS",
+            "PTR",
+            "SOA",
+            "SPF",
+            "SRV",
+            "TXT",
+        ],
     )
     parser.add_argument(
-        "--ttl", action="store", type=int, default=300, help="TTL (in seconds, 0-2147483647)"
+        "--ttl",
+        action="store",
+        type=int,
+        default=300,
+        help="TTL (in seconds, 0-2147483647)",
     )
     parser.add_argument(
-        "--value", action="store", help="Specifies the value to set in the resource record"
+        "--value",
+        action="store",
+        help="Specifies the value to set in the resource record",
     )
     parser.add_argument(
         "--eip",
@@ -785,9 +795,7 @@ def resolve_zone_id(
     return zone_id
 
 
-def build_record_name(
-    name: str | None, zone: str | None
-) -> str | None:
+def build_record_name(name: str | None, zone: str | None) -> str | None:
     """
     Build and validate the FQDN for a resource record.
 
@@ -822,9 +830,7 @@ def build_record_name(
 
     record_name = f"{name_norm}.{zone_norm}"
     if not is_valid_dns_name(record_name):
-        raise ValueError(
-            f"Invalid FQDN after concatenation: {record_name!r}"
-        )
+        raise ValueError(f"Invalid FQDN after concatenation: {record_name!r}")
     return record_name
 
 
@@ -879,7 +885,9 @@ def determine_action(
     return "UPSERT"
 
 
-def execute_delete(zone_id: str, record_name: str, record_type: str, route53: Any) -> None:
+def execute_delete(
+    zone_id: str, record_name: str, record_type: str, route53: Any
+) -> None:
     """Delete a record after verifying it exists, is not an alias, and is single-valued."""
     current_record = get_current_record(zone_id, record_name, route53)
 
@@ -903,9 +911,20 @@ def execute_delete(zone_id: str, record_name: str, record_type: str, route53: An
     value = values[0]
     logger.debug(
         "Executing action: action:DELETE zoneid:%s recordname:%s value:%s ttl:%s",
-        zone_id, record_name, value, current_record["TTL"],
+        zone_id,
+        record_name,
+        value,
+        current_record["TTL"],
     )
-    change_rr("DELETE", zone_id, record_type, record_name, value, current_record["TTL"], route53)
+    change_rr(
+        "DELETE",
+        zone_id,
+        record_type,
+        record_name,
+        value,
+        current_record["TTL"],
+        route53,
+    )
 
 
 def main(
@@ -961,7 +980,9 @@ def main(
             assert zone_id is not None and record_name is not None
             logger.debug(
                 "Executing action: action:%s zoneid:%s recordname:%s",
-                action, zone_id, record_name,
+                action,
+                zone_id,
+                record_name,
             )
             list_rr(zone_id, record_name, clients.route53)
         case "UPSERT":
@@ -973,9 +994,21 @@ def main(
             )
             logger.debug(
                 "Executing action: action:%s zoneid:%s recordname:%s value:%s ttl:%s",
-                action, zone_id, record_name, value, args.ttl,
+                action,
+                zone_id,
+                record_name,
+                value,
+                args.ttl,
             )
-            change_rr(action, zone_id, record_type, record_name, value, args.ttl, clients.route53)
+            change_rr(
+                action,
+                zone_id,
+                record_type,
+                record_name,
+                value,
+                args.ttl,
+                clients.route53,
+            )
         case "DELETE":
             assert (
                 zone_id is not None
@@ -995,4 +1028,3 @@ if __name__ == "__main__":
     except (ValueError, RuntimeError, ClientError, BotoCoreError) as e:
         logger.error("%s", e)
         sys.exit(1)
-
