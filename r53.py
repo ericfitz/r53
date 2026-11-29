@@ -174,7 +174,7 @@ def get_my_ip() -> str:
     Get the public IP address of the host running this script.
 
     The value is obtained from AWS's public IP address service
-    (https://checkip.amazonaws.com). The response is size-bounded,
+    (CHECKIP_URL). The response is size-bounded,
     normalized (whitespace stripped), then validated as IPv4 or IPv6
     before being returned.
 

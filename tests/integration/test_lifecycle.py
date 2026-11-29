@@ -240,11 +240,13 @@ def test_myip_upsert(
 
     import pytest
 
+    from r53 import CHECKIP_URL
+
     try:
-        with request.urlopen("https://checkip.amazonaws.com", timeout=5) as f:
+        with request.urlopen(CHECKIP_URL, timeout=5) as f:
             expected_ip = f.read().decode("utf-8").strip()
     except (OSError, error.URLError, error.HTTPError):
-        pytest.skip("Cannot reach checkip.amazonaws.com from this host")
+        pytest.skip(f"Cannot reach {CHECKIP_URL} from this host")
 
     short_name = itest_record_name("myip")
     fqdn = f"{short_name}.{integration_config.domain}"

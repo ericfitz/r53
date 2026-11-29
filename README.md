@@ -49,7 +49,7 @@ options:
 
 To list hosted zones, run the script with no `--zone` argument.
 
-Public IP for `--myip` is looked up at https://checkip.amazonaws.com.
+Public IP for `--myip` is looked up at https://checkip.global.api.aws.
 
 ## SETUP
 
