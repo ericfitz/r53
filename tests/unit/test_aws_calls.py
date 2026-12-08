@@ -412,10 +412,14 @@ def test_get_current_record_standard_single_value(stubbed_route53):
                 }
             ]
         ),
-        expected_params={"HostedZoneId": "Z1", "StartRecordName": "foo.example.com"},
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
     )
 
-    assert get_current_record("Z1", "foo.example.com", client) == {
+    assert get_current_record("Z1", "foo.example.com", "A", client) == {
         "Name": "foo.example.com",
         "Type": "A",
         "TTL": 300,
@@ -437,10 +441,14 @@ def test_get_current_record_multi_value(stubbed_route53):
                 }
             ]
         ),
-        expected_params={"HostedZoneId": "Z1", "StartRecordName": "foo.example.com"},
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
     )
 
-    result = get_current_record("Z1", "foo.example.com", client)
+    result = get_current_record("Z1", "foo.example.com", "A", client)
     assert result["Values"] == ["1.2.3.4", "5.6.7.8"]
 
 
@@ -461,12 +469,100 @@ def test_get_current_record_alias(stubbed_route53):
                 }
             ]
         ),
-        expected_params={"HostedZoneId": "Z1", "StartRecordName": "foo.example.com"},
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
     )
 
-    result = get_current_record("Z1", "foo.example.com", client)
+    result = get_current_record("Z1", "foo.example.com", "A", client)
     assert "TTL" not in result
     assert result["AliasTarget"]["DNSName"] == "elb.example.com."
+
+
+def test_get_current_record_matches_type_among_multiple(stubbed_route53):
+    client, stubber = stubbed_route53
+    stubber.add_response(
+        "list_resource_record_sets",
+        _make_rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                },
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "AAAA",
+                    "TTL": 600,
+                    "ResourceRecords": [{"Value": "2001:db8::1"}],
+                },
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "AAAA",
+        },
+    )
+
+    assert get_current_record("Z1", "foo.example.com", "AAAA", client) == {
+        "Name": "foo.example.com",
+        "Type": "AAAA",
+        "TTL": 600,
+        "Values": ["2001:db8::1"],
+    }
+
+
+def test_get_current_record_wrong_type_returns_empty(stubbed_route53):
+    client, stubber = stubbed_route53
+    stubber.add_response(
+        "list_resource_record_sets",
+        _make_rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                }
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "TXT",
+        },
+    )
+
+    assert get_current_record("Z1", "foo.example.com", "TXT", client) == {}
+
+
+def test_get_current_record_case_insensitive_name(stubbed_route53):
+    client, stubber = stubbed_route53
+    stubber.add_response(
+        "list_resource_record_sets",
+        _make_rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                }
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "Foo.Example.COM",
+            "StartRecordType": "A",
+        },
+    )
+
+    result = get_current_record("Z1", "Foo.Example.COM", "A", client)
+    assert result["Values"] == ["1.2.3.4"]
 
 
 def test_get_current_record_not_found(stubbed_route53):
@@ -483,10 +579,43 @@ def test_get_current_record_not_found(stubbed_route53):
                 }
             ]
         ),
-        expected_params={"HostedZoneId": "Z1", "StartRecordName": "foo.example.com"},
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
     )
 
-    assert get_current_record("Z1", "foo.example.com", client) == {}
+    assert get_current_record("Z1", "foo.example.com", "A", client) == {}
+
+
+def test_get_current_record_stops_early_when_past_name(stubbed_route53):
+    """Do not fetch additional pages once the returned RRSet has a different name."""
+    client, stubber = stubbed_route53
+    stubber.add_response(
+        "list_resource_record_sets",
+        {
+            "ResourceRecordSets": [
+                {
+                    "Name": "other.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                }
+            ],
+            "IsTruncated": True,
+            "NextRecordName": "zzz.example.com.",
+            "NextRecordType": "A",
+            "MaxItems": "1",
+        },
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
+    )
+    # No second page stubbed — paginating further would fail with StubResponseError.
+    assert get_current_record("Z1", "foo.example.com", "A", client) == {}
 
 
 def test_get_current_record_client_error(stubbed_route53):
@@ -495,11 +624,15 @@ def test_get_current_record_client_error(stubbed_route53):
         "list_resource_record_sets",
         service_error_code="NoSuchHostedZone",
         service_message="missing",
-        expected_params={"HostedZoneId": "Z1", "StartRecordName": "foo.example.com"},
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
+        },
     )
 
     with pytest.raises(RuntimeError, match="route53:ListResourceRecordSets failed"):
-        get_current_record("Z1", "foo.example.com", client)
+        get_current_record("Z1", "foo.example.com", "A", client)
 
 
 # ---------- list_rr ----------

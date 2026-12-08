@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 
-def _find_rrset(aws_cli, zone_id: str, record_name: str) -> dict | None:
+def _find_rrset(
+    aws_cli, zone_id: str, record_name: str, record_type: str | None = None
+) -> dict | None:
     data = aws_cli.run_json(
         "route53", "list-resource-record-sets", "--hosted-zone-id", zone_id
     )
     target = record_name.rstrip(".") + "."
     for rr in data.get("ResourceRecordSets", []):
-        if rr["Name"] == target:
+        if rr["Name"] == target and (record_type is None or rr["Type"] == record_type):
             return rr
     return None
 
@@ -261,3 +263,41 @@ def test_myip_upsert(
     assert rr is not None
     assert rr["Type"] == "A"
     assert [v["Value"] for v in rr["ResourceRecords"]] == [expected_ip]
+
+
+def test_delete_specific_type_preserves_sibling_type(
+    integration_config, r53_cli, aws_cli, zone_id, itest_record_name
+):
+    """Deleting AAAA when A also exists at the same name removes only AAAA."""
+    short_name = itest_record_name("multi-type-delete")
+    fqdn = f"{short_name}.{integration_config.domain}"
+
+    r53_cli.run(
+        "--zone", integration_config.domain,
+        "--name", short_name,
+        "--type", "A",
+        "--value", "192.0.2.50",
+        "--ttl", "60",
+    )
+    r53_cli.run(
+        "--zone", integration_config.domain,
+        "--name", short_name,
+        "--type", "AAAA",
+        "--value", "2001:db8::50",
+        "--ttl", "120",
+    )
+
+    assert _find_rrset(aws_cli, zone_id, fqdn, "A") is not None
+    assert _find_rrset(aws_cli, zone_id, fqdn, "AAAA") is not None
+
+    r53_cli.run(
+        "--zone", integration_config.domain,
+        "--name", short_name,
+        "--type", "AAAA",
+        "--delete",
+    )
+
+    assert _find_rrset(aws_cli, zone_id, fqdn, "AAAA") is None
+    remaining_a = _find_rrset(aws_cli, zone_id, fqdn, "A")
+    assert remaining_a is not None
+    assert [v["Value"] for v in remaining_a["ResourceRecords"]] == ["192.0.2.50"]

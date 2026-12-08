@@ -432,33 +432,41 @@ def list_hosted_zones(route53: Any) -> None:
         raise RuntimeError(f"route53:ListHostedZones failed: {e}") from e
 
 
-def get_current_record(zone_id: str, record_name: str, route53: Any) -> dict:
+def get_current_record(
+    zone_id: str, record_name: str, record_type: str, route53: Any
+) -> dict:
     """
-    Retrieve the current record details for a given record name in a specified hosted zone.
+    Retrieve the current record details for a given record name and type in a specified hosted zone.
 
     This function uses the AWS Route 53 API to paginate through resource record sets
     within a specified hosted zone. It searches for a record set that matches the given
-    record name and returns its details, including name, type, TTL, and values.
+    record name and type and returns its details, including name, type, TTL, and values.
 
     :param zone_id: The ID of the hosted zone to search in.
     :param record_name: The name of the record to retrieve details for.
+    :param record_type: The DNS type of the record (e.g., "A", "AAAA", "TXT").
     :param route53: boto3 Route 53 client
     :return: A dictionary containing the record details if found, otherwise an empty dictionary.
              For standard records, "Values" will be a list of all values.
              For alias records, "AliasTarget" will contain alias details.
     """
     result = {}
+    target_name = record_name.rstrip(".").lower()
 
     try:
         paginator = route53.get_paginator("list_resource_record_sets")
         response_iterator = paginator.paginate(
-            HostedZoneId=zone_id, StartRecordName=record_name
+            HostedZoneId=zone_id,
+            StartRecordName=record_name,
+            StartRecordType=record_type,
         )
         for response in response_iterator:
             rrsets = response["ResourceRecordSets"]
             for rrset in rrsets:
                 rrset_name = rrset["Name"].rstrip(".")
-                if record_name == rrset_name:
+                if rrset_name.lower() != target_name:
+                    return result
+                if rrset["Type"] == record_type:
                     result["Name"] = rrset_name
                     result["Type"] = rrset["Type"]
 
@@ -889,21 +897,23 @@ def execute_delete(
     zone_id: str, record_name: str, record_type: str, route53: Any
 ) -> None:
     """Delete a record after verifying it exists, is not an alias, and is single-valued."""
-    current_record = get_current_record(zone_id, record_name, route53)
+    current_record = get_current_record(zone_id, record_name, record_type, route53)
 
     if not current_record:
-        raise ValueError(f"Cannot delete nonexistent record: {record_name}")
+        raise ValueError(
+            f"Cannot delete nonexistent {record_type} record: {record_name}"
+        )
 
     if "AliasTarget" in current_record:
         raise ValueError(
-            f"Cannot delete alias record: {record_name}. "
+            f"Cannot delete alias {record_type} record: {record_name}. "
             "Alias records must be deleted via AWS Console or AWS CLI."
         )
 
     values = current_record.get("Values", [])
     if len(values) > 1:
         raise ValueError(
-            f"Record {record_name} has {len(values)} values: {', '.join(values)}. "
+            f"{record_type} record {record_name} has {len(values)} values: {', '.join(values)}. "
             "Multi-value record deletion is not supported. "
             "Use AWS Console or AWS CLI to delete this record."
         )

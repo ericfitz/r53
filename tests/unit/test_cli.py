@@ -169,6 +169,7 @@ def test_main_delete_reads_then_deletes(stubbed_route53, stubbed_ec2):
         expected_params={
             "HostedZoneId": "Z1",
             "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
         },
     )
     # Third call: the DELETE change batch built from the read-back
@@ -263,6 +264,7 @@ def test_main_delete_nonexistent(stubbed_route53, stubbed_ec2):
         expected_params={
             "HostedZoneId": "Z1",
             "StartRecordName": "foo.example.com",
+            "StartRecordType": "A",
         },
     )
 
@@ -413,3 +415,261 @@ def test_main_invalid_record_name(stubbed_route53, stubbed_ec2):
             ],
             clients=Clients(route53=r53_client, ec2=ec2_client),
         )
+
+
+def test_main_delete_matches_requested_record_type(stubbed_route53, stubbed_ec2):
+    """Deleting AAAA when A also exists at the same name must use AAAA's value and TTL."""
+    r53_client, r53_stubber = stubbed_route53
+    ec2_client, _ = stubbed_ec2
+    r53_stubber.add_response(
+        "list_hosted_zones", _zones_response([("Z1", "example.com")])
+    )
+    r53_stubber.add_response(
+        "list_resource_record_sets",
+        _rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                },
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "AAAA",
+                    "TTL": 600,
+                    "ResourceRecords": [{"Value": "2001:db8::1"}],
+                },
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "AAAA",
+        },
+    )
+    r53_stubber.add_response(
+        "change_resource_record_sets",
+        {
+            "ChangeInfo": {
+                "Id": "/change/C3",
+                "Status": "PENDING",
+                "SubmittedAt": __import__("datetime").datetime(2026, 1, 1),
+            }
+        },
+        expected_params={
+            "HostedZoneId": "Z1",
+            "ChangeBatch": {
+                "Comment": "r53.py",
+                "Changes": [
+                    {
+                        "Action": "DELETE",
+                        "ResourceRecordSet": {
+                            "Name": "foo.example.com",
+                            "Type": "AAAA",
+                            "TTL": 600,
+                            "ResourceRecords": [{"Value": "2001:db8::1"}],
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    main(
+        argv=[
+            "--zone", "example.com",
+            "--name", "foo",
+            "--type", "AAAA",
+            "--delete",
+        ],
+        clients=Clients(route53=r53_client, ec2=ec2_client),
+    )
+
+
+def test_main_delete_nonexistent_type_on_existing_name(stubbed_route53, stubbed_ec2):
+    """Deleting a type that does not exist on an existing name must fail as nonexistent."""
+    r53_client, r53_stubber = stubbed_route53
+    ec2_client, _ = stubbed_ec2
+    r53_stubber.add_response(
+        "list_hosted_zones", _zones_response([("Z1", "example.com")])
+    )
+    r53_stubber.add_response(
+        "list_resource_record_sets",
+        _rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [{"Value": "1.2.3.4"}],
+                }
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "TXT",
+        },
+    )
+
+    with pytest.raises(ValueError, match="Cannot delete nonexistent TXT record"):
+        main(
+            argv=[
+                "--zone", "example.com",
+                "--name", "foo",
+                "--type", "TXT",
+                "--delete",
+            ],
+            clients=Clients(route53=r53_client, ec2=ec2_client),
+        )
+
+
+def test_main_delete_standard_record_when_sibling_alias_exists(
+    stubbed_route53, stubbed_ec2
+):
+    """Deleting a standard TXT record must succeed even if an A alias exists at the same name."""
+    r53_client, r53_stubber = stubbed_route53
+    ec2_client, _ = stubbed_ec2
+    r53_stubber.add_response(
+        "list_hosted_zones", _zones_response([("Z1", "example.com")])
+    )
+    r53_stubber.add_response(
+        "list_resource_record_sets",
+        _rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "AliasTarget": {
+                        "HostedZoneId": "Z0",
+                        "DNSName": "elb.example.com.",
+                        "EvaluateTargetHealth": False,
+                    },
+                },
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "TXT",
+                    "TTL": 120,
+                    "ResourceRecords": [{"Value": '"v=spf1 -all"'}],
+                },
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "TXT",
+        },
+    )
+    r53_stubber.add_response(
+        "change_resource_record_sets",
+        {
+            "ChangeInfo": {
+                "Id": "/change/C4",
+                "Status": "PENDING",
+                "SubmittedAt": __import__("datetime").datetime(2026, 1, 1),
+            }
+        },
+        expected_params={
+            "HostedZoneId": "Z1",
+            "ChangeBatch": {
+                "Comment": "r53.py",
+                "Changes": [
+                    {
+                        "Action": "DELETE",
+                        "ResourceRecordSet": {
+                            "Name": "foo.example.com",
+                            "Type": "TXT",
+                            "TTL": 120,
+                            "ResourceRecords": [{"Value": '"v=spf1 -all"'}],
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    main(
+        argv=[
+            "--zone", "example.com",
+            "--name", "foo",
+            "--type", "TXT",
+            "--delete",
+        ],
+        clients=Clients(route53=r53_client, ec2=ec2_client),
+    )
+
+
+def test_main_delete_single_value_when_sibling_multivalue_exists(
+    stubbed_route53, stubbed_ec2
+):
+    """Deleting a single-value TXT record must succeed even if A has multiple values."""
+    r53_client, r53_stubber = stubbed_route53
+    ec2_client, _ = stubbed_ec2
+    r53_stubber.add_response(
+        "list_hosted_zones", _zones_response([("Z1", "example.com")])
+    )
+    r53_stubber.add_response(
+        "list_resource_record_sets",
+        _rrsets_response(
+            [
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "A",
+                    "TTL": 300,
+                    "ResourceRecords": [
+                        {"Value": "1.2.3.4"},
+                        {"Value": "5.6.7.8"},
+                    ],
+                },
+                {
+                    "Name": "foo.example.com.",
+                    "Type": "TXT",
+                    "TTL": 120,
+                    "ResourceRecords": [{"Value": '"verification=abc"'}],
+                },
+            ]
+        ),
+        expected_params={
+            "HostedZoneId": "Z1",
+            "StartRecordName": "foo.example.com",
+            "StartRecordType": "TXT",
+        },
+    )
+    r53_stubber.add_response(
+        "change_resource_record_sets",
+        {
+            "ChangeInfo": {
+                "Id": "/change/C5",
+                "Status": "PENDING",
+                "SubmittedAt": __import__("datetime").datetime(2026, 1, 1),
+            }
+        },
+        expected_params={
+            "HostedZoneId": "Z1",
+            "ChangeBatch": {
+                "Comment": "r53.py",
+                "Changes": [
+                    {
+                        "Action": "DELETE",
+                        "ResourceRecordSet": {
+                            "Name": "foo.example.com",
+                            "Type": "TXT",
+                            "TTL": 120,
+                            "ResourceRecords": [{"Value": '"verification=abc"'}],
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    main(
+        argv=[
+            "--zone", "example.com",
+            "--name", "foo",
+            "--type", "TXT",
+            "--delete",
+        ],
+        clients=Clients(route53=r53_client, ec2=ec2_client),
+    )
